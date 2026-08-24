@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dashboard de Campanhas — Meta Ads &amp; Google Ads</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="viz-root">
+
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1>Campanhas: Meta Ads &amp; Google Ads</h1>
+      <p id="updated-at" class="muted">Carregando dados…</p>
+    </div>
+    <div class="topbar-actions">
+      <div class="segmented" id="platform-filter" role="group" aria-label="Filtrar plataforma">
+        <button class="segmented-btn is-active" data-platform="all">Todas</button>
+        <button class="segmented-btn" data-platform="meta">Meta</button>
+        <button class="segmented-btn" data-platform="google">Google</button>
+      </div>
+      <button id="theme-toggle" class="icon-btn" aria-label="Alternar tema">🌓</button>
+    </div>
+  </header>
+
+  <main>
+
+    <section class="kpi-grid" id="kpi-grid" aria-label="Indicadores principais">
+      <!-- preenchido via JS -->
+    </section>
+
+    <section class="chart-card">
+      <div class="chart-card-head">
+        <h2>Gasto por campanha</h2>
+        <span class="muted">Top 12 campanhas por investimento, hoje</span>
+      </div>
+      <div class="chart-wrap"><canvas id="chart-spend"></canvas></div>
+    </section>
+
+    <div class="chart-row">
+      <section class="chart-card">
+        <div class="chart-card-head">
+          <h2>CTR por campanha</h2>
+          <span class="muted">Top 12 por cliques</span>
+        </div>
+        <div class="chart-wrap"><canvas id="chart-ctr"></canvas></div>
+      </section>
+
+      <section class="chart-card">
+        <div class="chart-card-head">
+          <h2>CPA / CPL por campanha</h2>
+          <span class="muted">Custo por conversão — menor é melhor</span>
+        </div>
+        <div class="chart-wrap"><canvas id="chart-cpa"></canvas></div>
+      </section>
+    </div>
+
+    <section class="chart-card">
+      <div class="chart-card-head">
+        <h2>Meta vs Google — hoje</h2>
+        <span class="muted">Totais do dia por plataforma</span>
+      </div>
+      <div class="compare-grid" id="compare-grid">
+        <!-- preenchido via JS -->
+      </div>
+    </section>
+
+    <section class="chart-card">
+      <div class="chart-card-head">
+        <h2>Tendência de gasto (histórico)</h2>
+        <span class="muted">Últimos 14 dias com coleta</span>
+        <button id="trend-table-toggle" class="link-btn">Ver como tabela</button>
+      </div>
+      <div class="chart-wrap"><canvas id="chart-trend"></canvas></div>
+      <div id="trend-table-wrap" class="table-wrap" hidden>
+        <table id="trend-table"><thead></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <section class="chart-card">
+      <div class="chart-card-head">
+        <h2>Todas as campanhas</h2>
+        <span class="muted" id="table-count"></span>
+      </div>
+      <div class="table-wrap">
+        <table id="campaigns-table">
+          <thead>
+            <tr>
+              <th data-sort="platform">Plataforma</th>
+              <th data-sort="campaign_name">Campanha</th>
+              <th data-sort="spend">Gasto</th>
+              <th data-sort="impressions">Impressões</th>
+              <th data-sort="clicks">Cliques</th>
+              <th data-sort="ctr">CTR</th>
+              <th data-sort="conversions">Conversões</th>
+              <th data-sort="cpa">CPA/CPL</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="page-footer">
+    <p class="muted">Dados coletados direto das APIs Meta Marketing e Google Ads via GitHub Actions. Sem chamadas de API no navegador — esta página só lê os JSONs já salvos no repositório.</p>
+  </footer>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
