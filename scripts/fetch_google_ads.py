@@ -10,13 +10,12 @@ Variáveis de ambiente necessárias (ver docs/SETUP_CREDENTIALS.md):
   GOOGLE_ADS_LOGIN_CUSTOMER_ID  - ID da MCC (sem hífens)
   GOOGLE_ADS_CUSTOMER_ID        - ID da conta de anúncios a consultar (sem hífens)
 """
-import os
 import sys
 
 from google.ads.googleads.client import GoogleAdsClient
 from google.ads.googleads.errors import GoogleAdsException
 
-from common import append_history, retry, save_platform_data
+from common import append_history, env, retry, save_platform_data
 
 MAX_RETRIES = 5
 INITIAL_BACKOFF = 5  # segundos
@@ -24,8 +23,11 @@ INITIAL_BACKOFF = 5  # segundos
 # Códigos de status gRPC que indicam erro transitório (retryable)
 RETRYABLE_GRPC_CODES = {"RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL", "ABORTED"}
 
+# customer.currency_code vem "de graça" com a query de campanha, pois
+# customer é o recurso pai de campaign em GAQL — evita uma chamada extra.
 QUERY = """
     SELECT
+        customer.currency_code,
         campaign.id,
         campaign.name,
         metrics.cost_micros,
@@ -39,12 +41,13 @@ QUERY = """
 """
 
 
-def env(name: str) -> str:
-    value = os.environ.get(name)
-    if not value:
-        print(f"ERRO: variável de ambiente {name} não definida.", file=sys.stderr)
-        sys.exit(1)
-    return value
+class GoogleAdsRetryableError(Exception):
+    """Envelope para uma GoogleAdsException transitória, para o retry()
+    conseguir distinguir por tipo o que deve ser retentado do que não deve."""
+
+    def __init__(self, original: GoogleAdsException):
+        super().__init__(str(original))
+        self.original = original
 
 
 def build_client() -> GoogleAdsClient:
@@ -70,34 +73,37 @@ def fetch_campaign_metrics(client: GoogleAdsClient, customer_id: str) -> list:
     ga_service = client.get_service("GoogleAdsService")
 
     def attempt():
-        return list(ga_service.search(customer_id=customer_id, query=QUERY))
+        try:
+            return list(ga_service.search(customer_id=customer_id, query=QUERY))
+        except GoogleAdsException as exc:
+            # Erro permanente (auth inválida, customer_id errado etc.): não
+            # embrulha em GoogleAdsRetryableError, então o retry() não o
+            # pega em retryable_exceptions e ele propaga na hora, sem
+            # gastar as 5 tentativas / ~75s de backoff à toa.
+            if is_retryable(exc):
+                raise GoogleAdsRetryableError(exc) from exc
+            raise
 
     def on_retry(attempt_n, exc):
         print(f"[Google Ads] tentativa {attempt_n}/{MAX_RETRIES} falhou: {exc}", file=sys.stderr)
 
-    def raise_if_not_retryable(exc):
-        if not is_retryable(exc):
-            raise exc
-
-    def attempt_wrapped():
-        try:
-            return attempt()
-        except GoogleAdsException as exc:
-            raise_if_not_retryable(exc)
-            raise
-
-    return retry(
-        attempt_wrapped,
-        max_retries=MAX_RETRIES,
-        initial_backoff=INITIAL_BACKOFF,
-        retryable_exceptions=(GoogleAdsException,),
-        on_retry=on_retry,
-    )
+    try:
+        return retry(
+            attempt,
+            max_retries=MAX_RETRIES,
+            initial_backoff=INITIAL_BACKOFF,
+            retryable_exceptions=(GoogleAdsRetryableError,),
+            on_retry=on_retry,
+        )
+    except GoogleAdsRetryableError as exc:
+        raise exc.original from exc
 
 
-def normalize(rows) -> list:
+def normalize(rows) -> tuple[list, str | None]:
     out = []
+    currency = None
     for row in rows:
+        currency = currency or row.customer.currency_code
         spend = row.metrics.cost_micros / 1_000_000
         conversions = row.metrics.conversions
         out.append({
@@ -110,7 +116,7 @@ def normalize(rows) -> list:
             "conversions": round(conversions, 2),
             "cpa": round(spend / conversions, 2) if conversions else None,
         })
-    return out
+    return out, currency
 
 
 def main():
@@ -124,8 +130,8 @@ def main():
             print(f"ERRO Google Ads: {error.message}", file=sys.stderr)
         sys.exit(1)
 
-    campaigns = normalize(rows)
-    save_platform_data("google_ads.json", "google", campaigns)
+    campaigns, currency = normalize(rows)
+    save_platform_data("google_ads.json", "google", campaigns, currency=currency)
     append_history("google", campaigns)
     print(f"OK: {len(campaigns)} campanhas Google Ads salvas.")
 

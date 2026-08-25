@@ -1,5 +1,7 @@
 """Funções compartilhadas pelos scripts de coleta: retry com backoff e I/O dos JSONs."""
 import json
+import os
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,6 +9,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 HISTORY_DIR = DATA_DIR / "history"
+
+
+def env(name: str) -> str:
+    """Lê uma variável de ambiente obrigatória; encerra o processo se faltar."""
+    value = os.environ.get(name)
+    if not value:
+        print(f"ERRO: variável de ambiente {name} não definida.", file=sys.stderr)
+        sys.exit(1)
+    return value
 
 
 def now_iso() -> str:
@@ -34,11 +45,15 @@ def retry(fn, *, max_retries=5, initial_backoff=5, retryable_exceptions=(Excepti
     raise last_error
 
 
-def save_platform_data(filename: str, platform: str, campaigns: list) -> None:
-    """Sobrescreve data/<filename> com o snapshot mais recente (estado atual)."""
+def save_platform_data(filename: str, platform: str, campaigns: list, currency: str | None = None) -> None:
+    """Sobrescreve data/<filename> com o snapshot mais recente (estado atual).
+
+    `currency` é o código ISO (ex.: "BRL", "USD") da conta de anúncios —
+    guardado para o dashboard não somar gastos de contas em moedas diferentes
+    como se fossem a mesma unidade."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     path = DATA_DIR / filename
-    payload = {"updated_at": now_iso(), "platform": platform, "campaigns": campaigns}
+    payload = {"updated_at": now_iso(), "platform": platform, "currency": currency, "campaigns": campaigns}
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

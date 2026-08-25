@@ -66,6 +66,7 @@ body {
 a { color: var(--series-meta); }
 
 .muted { color: var(--text-secondary); font-size: 0.9rem; margin: 2px 0 0; }
+.warning-note { color: var(--series-google); font-size: 0.82rem; margin: 6px 0 0; }
 
 /* Topbar */
 .topbar {

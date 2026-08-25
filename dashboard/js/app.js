@@ -9,8 +9,8 @@ const DATA_URLS = {
 const HISTORY_DAYS = 14;
 
 const state = {
-  meta: { updated_at: null, campaigns: [] },
-  google: { updated_at: null, campaigns: [] },
+  meta: { updated_at: null, currency: null, campaigns: [] },
+  google: { updated_at: null, currency: null, campaigns: [] },
   platformFilter: "all",
   sort: { key: "spend", dir: "desc" },
   charts: {},
@@ -35,13 +35,37 @@ function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-/* ---------- utilidades numéricas ---------- */
+/* ---------- utilidades numéricas e de texto ---------- */
 
-const fmtMoney = (v) => v == null ? "—" : "R$ " + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const DEFAULT_CURRENCY = "BRL"; // usado quando a API ainda não informou a moeda da conta
+
+function fmtMoney(v, currency = DEFAULT_CURRENCY) {
+  if (v == null) return "—";
+  try {
+    return new Intl.NumberFormat("pt-BR", { style: "currency", currency }).format(v);
+  } catch {
+    // código de moeda inesperado/ausente — não quebra a renderização
+    return `${currency} ${v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+}
 const fmtInt = (v) => v == null ? "—" : v.toLocaleString("pt-BR");
 const fmtPct = (v) => v == null ? "—" : v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "%";
 
 function sum(arr, key) { return arr.reduce((acc, x) => acc + (Number(x[key]) || 0), 0); }
+
+const ESCAPE_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch]);
+}
+
+/** Moeda da conta dona da campanha (o campo "platform" que combinedCampaigns() injeta em cada linha). */
+function currencyFor(platform) {
+  return (platform === "meta" ? state.meta.currency : state.google.currency) || DEFAULT_CURRENCY;
+}
+
+function currenciesDiffer() {
+  return Boolean(state.meta.currency && state.google.currency && state.meta.currency !== state.google.currency);
+}
 
 /* ---------- carga de dados ---------- */
 
@@ -53,8 +77,8 @@ async function fetchJson(url) {
 
 async function loadCurrentData() {
   const [meta, google] = await Promise.all([
-    fetchJson(DATA_URLS.meta).catch(() => ({ updated_at: null, campaigns: [] })),
-    fetchJson(DATA_URLS.google).catch(() => ({ updated_at: null, campaigns: [] })),
+    fetchJson(DATA_URLS.meta).catch(() => ({ updated_at: null, currency: null, campaigns: [] })),
+    fetchJson(DATA_URLS.google).catch(() => ({ updated_at: null, currency: null, campaigns: [] })),
   ]);
   state.meta = meta;
   state.google = google;
@@ -100,29 +124,62 @@ function combinedCampaigns() {
 
 function renderKpis() {
   const rows = combinedCampaigns();
-  const spend = sum(rows, "spend");
   const clicks = sum(rows, "clicks");
   const impressions = sum(rows, "impressions");
   const conversions = sum(rows, "conversions");
   const ctr = impressions ? (clicks / impressions) * 100 : null;
-  const cpa = conversions ? spend / conversions : null;
 
-  const cards = [
-    { label: "Gasto total (hoje)", value: fmtMoney(spend) },
-    { label: "Cliques", value: fmtInt(clicks), sub: `${fmtInt(impressions)} impressões` },
-    { label: "CTR médio", value: fmtPct(ctr) },
-    { label: "Conversões (leads/compras)", value: fmtInt(Math.round(conversions)) },
-    { label: "CPA / CPL médio", value: fmtMoney(cpa) },
-  ];
+  const cards = [];
+
+  // Gasto e CPA envolvem dinheiro, então só podem ser somados entre Meta e
+  // Google se as duas contas usarem a mesma moeda — senão viram dois cards
+  // separados em vez de um total combinado enganoso.
+  if (state.platformFilter === "all" && currenciesDiffer()) {
+    const metaSpend = sum(state.meta.campaigns, "spend");
+    const googleSpend = sum(state.google.campaigns, "spend");
+    cards.push({ label: `Gasto Meta (${state.meta.currency})`, value: fmtMoney(metaSpend, state.meta.currency) });
+    cards.push({ label: `Gasto Google (${state.google.currency})`, value: fmtMoney(googleSpend, state.google.currency) });
+  } else {
+    const spend = sum(rows, "spend");
+    const currency = state.platformFilter === "meta" ? currencyFor("meta")
+      : state.platformFilter === "google" ? currencyFor("google")
+      : (state.meta.currency || state.google.currency || DEFAULT_CURRENCY);
+    cards.push({ label: "Gasto total (hoje)", value: fmtMoney(spend, currency) });
+  }
+
+  cards.push({ label: "Cliques", value: fmtInt(clicks), sub: `${fmtInt(impressions)} impressões` });
+  cards.push({ label: "CTR médio", value: fmtPct(ctr) });
+  cards.push({ label: "Conversões (leads/compras)", value: fmtInt(Math.round(conversions)) });
+
+  if (state.platformFilter === "all" && currenciesDiffer()) {
+    const metaSpend = sum(state.meta.campaigns, "spend");
+    const metaConv = sum(state.meta.campaigns, "conversions");
+    const googleSpend = sum(state.google.campaigns, "spend");
+    const googleConv = sum(state.google.campaigns, "conversions");
+    cards.push({ label: `CPA/CPL Meta (${state.meta.currency})`, value: fmtMoney(metaConv ? metaSpend / metaConv : null, state.meta.currency) });
+    cards.push({ label: `CPA/CPL Google (${state.google.currency})`, value: fmtMoney(googleConv ? googleSpend / googleConv : null, state.google.currency) });
+  } else {
+    const spend = sum(rows, "spend");
+    const currency = state.platformFilter === "meta" ? currencyFor("meta")
+      : state.platformFilter === "google" ? currencyFor("google")
+      : (state.meta.currency || state.google.currency || DEFAULT_CURRENCY);
+    const cpa = conversions ? spend / conversions : null;
+    cards.push({ label: "CPA / CPL médio", value: fmtMoney(cpa, currency) });
+  }
 
   const grid = document.getElementById("kpi-grid");
   grid.innerHTML = cards.map((c) => `
     <div class="kpi-card">
-      <div class="kpi-label">${c.label}</div>
-      <div class="kpi-value">${c.value}</div>
-      ${c.sub ? `<div class="kpi-sub">${c.sub}</div>` : ""}
+      <div class="kpi-label">${escapeHtml(c.label)}</div>
+      <div class="kpi-value">${escapeHtml(c.value)}</div>
+      ${c.sub ? `<div class="kpi-sub">${escapeHtml(c.sub)}</div>` : ""}
     </div>
   `).join("");
+
+  const warning = document.getElementById("currency-warning");
+  if (warning) {
+    warning.hidden = !(state.platformFilter === "all" && currenciesDiffer());
+  }
 }
 
 /* ---------- gráficos ---------- */
@@ -187,7 +244,7 @@ function renderSpendChart() {
       }],
     },
     options: baseChartOptions({
-      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y) } } },
+      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(rows[c.dataIndex].platform)) } } },
     }),
   });
 }
@@ -232,7 +289,7 @@ function renderCpaChart() {
       }],
     },
     options: baseChartOptions({
-      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y) } } },
+      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(rows[c.dataIndex].platform)) } } },
     }),
   });
 }
@@ -273,7 +330,11 @@ function renderTrendChart(history) {
     options: baseChartOptions({
       plugins: {
         legend: { display: true, labels: { color: cssVar("--text-secondary") } },
-        tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtMoney(c.parsed.y)}` } },
+        tooltip: {
+          callbacks: {
+            label: (c) => `${c.dataset.label}: ${fmtMoney(c.parsed.y, currencyFor(c.datasetIndex === 0 ? "meta" : "google"))}`,
+          },
+        },
       },
     }),
   });
@@ -287,7 +348,7 @@ function renderTrendTable(history) {
   const tbody = table.querySelector("tbody");
   thead.innerHTML = `<tr><th>Data</th><th>Gasto Meta</th><th>Gasto Google</th></tr>`;
   tbody.innerHTML = history.map((d) => `
-    <tr><td>${d.date}</td><td>${fmtMoney(d.metaSpend)}</td><td>${fmtMoney(d.googleSpend)}</td></tr>
+    <tr><td>${escapeHtml(d.date)}</td><td>${escapeHtml(fmtMoney(d.metaSpend, currencyFor("meta")))}</td><td>${escapeHtml(fmtMoney(d.googleSpend, currencyFor("google")))}</td></tr>
   `).join("");
 }
 
@@ -301,8 +362,15 @@ function emptyCanvas(canvas) {
 function renderCompare() {
   const metaRows = state.meta.campaigns;
   const googleRows = state.google.campaigns;
+  const mismatch = currenciesDiffer();
   const metrics = [
-    { key: "spend", label: "Gasto", fmt: fmtMoney },
+    {
+      key: "spend",
+      label: mismatch ? `Gasto (${state.meta.currency} vs ${state.google.currency} — não comparável por barra)` : "Gasto",
+      fmt: (v, platform) => fmtMoney(v, currencyFor(platform)),
+      // com moedas diferentes, o tamanho da barra não representa a mesma unidade — desliga a barra pra não induzir a erro
+      skipBar: mismatch,
+    },
     { key: "clicks", label: "Cliques", fmt: fmtInt },
     { key: "conversions", label: "Conversões", fmt: (v) => fmtInt(Math.round(v)) },
     { key: "impressions", label: "Impressões", fmt: fmtInt },
@@ -315,18 +383,20 @@ function renderCompare() {
     const metaVal = sum(metaRows, m.key);
     const googleVal = sum(googleRows, m.key);
     const max = Math.max(metaVal, googleVal, 1);
+    const metaWidth = m.skipBar ? 100 : (metaVal / max) * 100;
+    const googleWidth = m.skipBar ? 100 : (googleVal / max) * 100;
     return `
       <div class="compare-metric">
-        <div class="compare-metric-label">${m.label}</div>
+        <div class="compare-metric-label">${escapeHtml(m.label)}</div>
         <div class="compare-bar-row">
           <span class="dot" style="background:${metaColor}"></span>
-          <span class="track"><span class="fill" style="width:${(metaVal / max) * 100}%;background:${metaColor}"></span></span>
-          <span class="val">${m.fmt(metaVal)}</span>
+          <span class="track"><span class="fill" style="width:${metaWidth}%;background:${metaColor}"></span></span>
+          <span class="val">${escapeHtml(m.fmt(metaVal, "meta"))}</span>
         </div>
         <div class="compare-bar-row">
           <span class="dot" style="background:${googleColor}"></span>
-          <span class="track"><span class="fill" style="width:${(googleVal / max) * 100}%;background:${googleColor}"></span></span>
-          <span class="val">${m.fmt(googleVal)}</span>
+          <span class="track"><span class="fill" style="width:${googleWidth}%;background:${googleColor}"></span></span>
+          <span class="val">${escapeHtml(m.fmt(googleVal, "google"))}</span>
         </div>
       </div>
     `;
@@ -354,13 +424,13 @@ function renderTable() {
   tbody.innerHTML = rows.map((r) => `
     <tr>
       <td><span class="badge badge-${r.platform}">${r.platform === "meta" ? "Meta" : "Google"}</span></td>
-      <td>${r.campaign_name || r.campaign_id || "—"}</td>
-      <td>${fmtMoney(r.spend)}</td>
-      <td>${fmtInt(r.impressions)}</td>
-      <td>${fmtInt(r.clicks)}</td>
-      <td>${fmtPct(r.ctr)}</td>
-      <td>${fmtInt(Math.round(r.conversions || 0))}</td>
-      <td>${fmtMoney(r.cpa)}</td>
+      <td>${escapeHtml(r.campaign_name || r.campaign_id || "—")}</td>
+      <td>${escapeHtml(fmtMoney(r.spend, currencyFor(r.platform)))}</td>
+      <td>${escapeHtml(fmtInt(r.impressions))}</td>
+      <td>${escapeHtml(fmtInt(r.clicks))}</td>
+      <td>${escapeHtml(fmtPct(r.ctr))}</td>
+      <td>${escapeHtml(fmtInt(Math.round(r.conversions || 0)))}</td>
+      <td>${escapeHtml(fmtMoney(r.cpa, currencyFor(r.platform)))}</td>
     </tr>
   `).join("") || `<tr><td colspan="8" class="empty-state">Sem campanhas para este filtro.</td></tr>`;
 }

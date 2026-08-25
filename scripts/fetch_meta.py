@@ -6,12 +6,11 @@ Variáveis de ambiente necessárias:
   META_ACCESS_TOKEN   - token de um System User (ver docs/SETUP_CREDENTIALS.md)
   META_AD_ACCOUNT_ID  - ID da conta de anúncios, sem o prefixo "act_"
 """
-import os
 import sys
 
 import requests
 
-from common import append_history, retry, save_platform_data
+from common import append_history, env, retry, save_platform_data
 
 API_VERSION = "v21.0"
 BASE_URL = f"https://graph.facebook.com/{API_VERSION}"
@@ -39,14 +38,6 @@ class MetaAPIError(Exception):
 
 class MetaRetryableError(MetaAPIError):
     """Erro recuperável (rate limit, instabilidade momentânea do lado da Meta)."""
-
-
-def env(name: str) -> str:
-    value = os.environ.get(name)
-    if not value:
-        print(f"ERRO: variável de ambiente {name} não definida.", file=sys.stderr)
-        sys.exit(1)
-    return value
 
 
 def _get(url: str, params: dict) -> dict:
@@ -101,6 +92,17 @@ def fetch_campaign_insights(account_id: str, token: str) -> list:
     return rows
 
 
+def fetch_account_currency(account_id: str, token: str) -> str | None:
+    url = f"{BASE_URL}/act_{account_id}"
+    params = {"access_token": token, "fields": "currency"}
+    try:
+        payload = fetch_page(url, params)
+    except MetaAPIError as exc:
+        print(f"AVISO: não foi possível obter a moeda da conta: {exc}", file=sys.stderr)
+        return None
+    return payload.get("currency")
+
+
 def normalize(raw: list) -> list:
     out = []
     for row in raw:
@@ -133,8 +135,9 @@ def main():
         print(f"ERRO Meta API: {exc}", file=sys.stderr)
         sys.exit(1)
 
+    currency = fetch_account_currency(account_id, token)
     campaigns = normalize(raw)
-    save_platform_data("meta_ads.json", "meta", campaigns)
+    save_platform_data("meta_ads.json", "meta", campaigns, currency=currency)
     append_history("meta", campaigns)
     print(f"OK: {len(campaigns)} campanhas Meta salvas.")
 
