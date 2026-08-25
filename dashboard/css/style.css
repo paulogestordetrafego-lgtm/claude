@@ -175,6 +175,14 @@ a { color: var(--series-meta); }
 .chart-card-head h2 { font-size: 1.02rem; margin: 0; }
 .chart-wrap { position: relative; height: 320px; }
 
+/* Quando Meta e Google estão em moedas diferentes, gasto/CPA viram dois
+   mini-gráficos lado a lado em vez de um único eixo compartilhado (uma
+   barra em USD e uma em BRL nunca podem ter a mesma escala de altura). */
+.split-chart { display: flex; gap: 16px; height: 100%; }
+.split-chart-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.split-chart-label { font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 6px; }
+.split-chart-col .chart-canvas-holder { position: relative; flex: 1; min-height: 0; }
+
 /* Comparison grid (Meta vs Google) */
 .compare-grid {
   display: grid;

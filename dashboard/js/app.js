@@ -184,11 +184,49 @@ function renderKpis() {
 
 /* ---------- gráficos ---------- */
 
-function destroyChart(id) {
-  if (state.charts[id]) {
-    state.charts[id].destroy();
-    delete state.charts[id];
-  }
+function destroyChartsWithPrefix(prefix) {
+  Object.keys(state.charts)
+    .filter((key) => key === prefix || key.startsWith(`${prefix}-`))
+    .forEach((key) => {
+      state.charts[key].destroy();
+      delete state.charts[key];
+    });
+}
+
+/** Substitui o conteúdo de um chart-wrap por uma mensagem de "sem dados".
+ * Sempre reconstrói o wrap do zero (nunca deixa um <canvas> órfão de uma
+ * renderização anterior), então uma chamada seguinte sempre encontra o
+ * wrap num estado limpo e consegue inserir um <canvas> novo. */
+function showEmptyState(wrapId) {
+  document.getElementById(wrapId).innerHTML =
+    '<div class="empty-state">Sem dados suficientes ainda. Aguarde a próxima coleta do GitHub Actions.</div>';
+}
+
+/** Reconstrói o wrap com um único <canvas> novo. */
+function singleCanvas(wrapId) {
+  const wrap = document.getElementById(wrapId);
+  wrap.innerHTML = "<canvas></canvas>";
+  return wrap.querySelector("canvas");
+}
+
+/** Reconstrói o wrap com dois <canvas> lado a lado, cada um com seu rótulo —
+ * usado quando Meta e Google estão em moedas diferentes, para nunca colocar
+ * valores de moedas diferentes na mesma escala de um único gráfico. */
+function splitCanvases(wrapId, labelA, labelB) {
+  const wrap = document.getElementById(wrapId);
+  wrap.innerHTML = `
+    <div class="split-chart">
+      <div class="split-chart-col">
+        <div class="split-chart-label">${escapeHtml(labelA)}</div>
+        <div class="chart-canvas-holder"><canvas></canvas></div>
+      </div>
+      <div class="split-chart-col">
+        <div class="split-chart-label">${escapeHtml(labelB)}</div>
+        <div class="chart-canvas-holder"><canvas></canvas></div>
+      </div>
+    </div>`;
+  const canvases = wrap.querySelectorAll("canvas");
+  return [canvases[0], canvases[1]];
 }
 
 function baseChartOptions(extra = {}) {
@@ -227,34 +265,49 @@ function platformColor(platform) {
   return platform === "meta" ? cssVar("--series-meta") : cssVar("--series-google");
 }
 
-function renderSpendChart() {
-  const rows = topN(combinedCampaigns().filter((c) => c.spend > 0), "spend", 12);
-  destroyChart("spend");
-  const ctx = document.getElementById("chart-spend");
-  if (!rows.length) { emptyCanvas(ctx); return; }
-  state.charts.spend = new Chart(ctx, {
+function drawSpendBarChart(canvas, rows, forcedPlatform) {
+  return new Chart(canvas, {
     type: "bar",
     data: {
       labels: rows.map((r) => r.campaign_name || r.campaign_id),
       datasets: [{
         data: rows.map((r) => r.spend),
-        backgroundColor: rows.map((r) => platformColor(r.platform)),
+        backgroundColor: rows.map((r) => platformColor(forcedPlatform || r.platform)),
         borderRadius: 4,
         maxBarThickness: 34,
       }],
     },
     options: baseChartOptions({
-      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(rows[c.dataIndex].platform)) } } },
+      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(forcedPlatform || rows[c.dataIndex].platform)) } } },
     }),
   });
 }
 
+function renderSpendChart() {
+  destroyChartsWithPrefix("spend");
+
+  // Moedas diferentes: nunca misturar barras de USD e BRL num único eixo —
+  // vira um mini-gráfico por plataforma, cada um com sua própria escala.
+  if (state.platformFilter === "all" && currenciesDiffer()) {
+    const metaRows = topN(state.meta.campaigns.filter((c) => c.spend > 0), "spend", 8);
+    const googleRows = topN(state.google.campaigns.filter((c) => c.spend > 0), "spend", 8);
+    if (!metaRows.length && !googleRows.length) { showEmptyState("wrap-spend"); return; }
+    const [canvasA, canvasB] = splitCanvases("wrap-spend", `Meta (${state.meta.currency})`, `Google (${state.google.currency})`);
+    state.charts["spend-a"] = drawSpendBarChart(canvasA, metaRows, "meta");
+    state.charts["spend-b"] = drawSpendBarChart(canvasB, googleRows, "google");
+    return;
+  }
+
+  const rows = topN(combinedCampaigns().filter((c) => c.spend > 0), "spend", 12);
+  if (!rows.length) { showEmptyState("wrap-spend"); return; }
+  state.charts.spend = drawSpendBarChart(singleCanvas("wrap-spend"), rows);
+}
+
 function renderCtrChart() {
+  destroyChartsWithPrefix("ctr");
   const rows = topN(combinedCampaigns().filter((c) => c.clicks > 0), "clicks", 12);
-  destroyChart("ctr");
-  const ctx = document.getElementById("chart-ctr");
-  if (!rows.length) { emptyCanvas(ctx); return; }
-  state.charts.ctr = new Chart(ctx, {
+  if (!rows.length) { showEmptyState("wrap-ctr"); return; }
+  state.charts.ctr = new Chart(singleCanvas("wrap-ctr"), {
     type: "bar",
     data: {
       labels: rows.map((r) => r.campaign_name || r.campaign_id),
@@ -271,73 +324,92 @@ function renderCtrChart() {
   });
 }
 
-function renderCpaChart() {
-  const rows = topN(combinedCampaigns().filter((c) => c.cpa != null), "spend", 12)
-    .sort((a, b) => (a.cpa || 0) - (b.cpa || 0));
-  destroyChart("cpa");
-  const ctx = document.getElementById("chart-cpa");
-  if (!rows.length) { emptyCanvas(ctx); return; }
-  state.charts.cpa = new Chart(ctx, {
+function drawCpaBarChart(canvas, rows, forcedPlatform) {
+  return new Chart(canvas, {
     type: "bar",
     data: {
       labels: rows.map((r) => r.campaign_name || r.campaign_id),
       datasets: [{
         data: rows.map((r) => r.cpa),
-        backgroundColor: rows.map((r) => platformColor(r.platform)),
+        backgroundColor: rows.map((r) => platformColor(forcedPlatform || r.platform)),
         borderRadius: 4,
         maxBarThickness: 28,
       }],
     },
     options: baseChartOptions({
-      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(rows[c.dataIndex].platform)) } } },
+      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(forcedPlatform || rows[c.dataIndex].platform)) } } },
+    }),
+  });
+}
+
+function renderCpaChart() {
+  destroyChartsWithPrefix("cpa");
+
+  if (state.platformFilter === "all" && currenciesDiffer()) {
+    const metaRows = topN(state.meta.campaigns.filter((c) => c.cpa != null), "spend", 8)
+      .sort((a, b) => (a.cpa || 0) - (b.cpa || 0));
+    const googleRows = topN(state.google.campaigns.filter((c) => c.cpa != null), "spend", 8)
+      .sort((a, b) => (a.cpa || 0) - (b.cpa || 0));
+    if (!metaRows.length && !googleRows.length) { showEmptyState("wrap-cpa"); return; }
+    const [canvasA, canvasB] = splitCanvases("wrap-cpa", `Meta (${state.meta.currency})`, `Google (${state.google.currency})`);
+    state.charts["cpa-a"] = drawCpaBarChart(canvasA, metaRows, "meta");
+    state.charts["cpa-b"] = drawCpaBarChart(canvasB, googleRows, "google");
+    return;
+  }
+
+  const rows = topN(combinedCampaigns().filter((c) => c.cpa != null), "spend", 12)
+    .sort((a, b) => (a.cpa || 0) - (b.cpa || 0));
+  if (!rows.length) { showEmptyState("wrap-cpa"); return; }
+  state.charts.cpa = drawCpaBarChart(singleCanvas("wrap-cpa"), rows);
+}
+
+function drawTrendLineChart(canvas, labels, series, showLegend) {
+  return new Chart(canvas, {
+    type: "line",
+    data: {
+      labels,
+      datasets: series.map((s) => ({
+        label: s.label,
+        data: s.data,
+        borderColor: s.color,
+        backgroundColor: s.color,
+        spanGaps: true,
+        tension: 0.25,
+        pointRadius: 3,
+        borderWidth: 2,
+      })),
+    },
+    options: baseChartOptions({
+      plugins: {
+        legend: { display: showLegend, labels: { color: cssVar("--text-secondary") } },
+        tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtMoney(c.parsed.y, series[c.datasetIndex].currency)}` } },
+      },
     }),
   });
 }
 
 function renderTrendChart(history) {
-  destroyChart("trend");
-  const ctx = document.getElementById("chart-trend");
-  if (!history.length) { emptyCanvas(ctx); return; }
+  destroyChartsWithPrefix("trend");
+  if (!history.length) { showEmptyState("wrap-trend"); return; }
+
   const metaColor = cssVar("--series-meta");
   const googleColor = cssVar("--series-google");
-  state.charts.trend = new Chart(ctx, {
-    type: "line",
-    data: {
-      labels: history.map((d) => d.date.slice(5)), // MM-DD
-      datasets: [
-        {
-          label: "Meta",
-          data: history.map((d) => d.metaSpend),
-          borderColor: metaColor,
-          backgroundColor: metaColor,
-          spanGaps: true,
-          tension: 0.25,
-          pointRadius: 3,
-          borderWidth: 2,
-        },
-        {
-          label: "Google",
-          data: history.map((d) => d.googleSpend),
-          borderColor: googleColor,
-          backgroundColor: googleColor,
-          spanGaps: true,
-          tension: 0.25,
-          pointRadius: 3,
-          borderWidth: 2,
-        },
-      ],
-    },
-    options: baseChartOptions({
-      plugins: {
-        legend: { display: true, labels: { color: cssVar("--text-secondary") } },
-        tooltip: {
-          callbacks: {
-            label: (c) => `${c.dataset.label}: ${fmtMoney(c.parsed.y, currencyFor(c.datasetIndex === 0 ? "meta" : "google"))}`,
-          },
-        },
-      },
-    }),
-  });
+  const labels = history.map((d) => d.date.slice(5)); // MM-DD
+
+  // Moedas diferentes: duas linhas em um único eixo Y implicariam que
+  // US$ e R$ têm a mesma escala — separa em dois mini-gráficos.
+  if (currenciesDiffer()) {
+    const [canvasA, canvasB] = splitCanvases("wrap-trend", `Meta (${state.meta.currency})`, `Google (${state.google.currency})`);
+    state.charts["trend-a"] = drawTrendLineChart(canvasA, labels,
+      [{ label: "Meta", data: history.map((d) => d.metaSpend), color: metaColor, currency: state.meta.currency }], false);
+    state.charts["trend-b"] = drawTrendLineChart(canvasB, labels,
+      [{ label: "Google", data: history.map((d) => d.googleSpend), color: googleColor, currency: state.google.currency }], false);
+  } else {
+    state.charts.trend = drawTrendLineChart(singleCanvas("wrap-trend"), labels, [
+      { label: "Meta", data: history.map((d) => d.metaSpend), color: metaColor, currency: currencyFor("meta") },
+      { label: "Google", data: history.map((d) => d.googleSpend), color: googleColor, currency: currencyFor("google") },
+    ], true);
+  }
 
   renderTrendTable(history);
 }
@@ -350,11 +422,6 @@ function renderTrendTable(history) {
   tbody.innerHTML = history.map((d) => `
     <tr><td>${escapeHtml(d.date)}</td><td>${escapeHtml(fmtMoney(d.metaSpend, currencyFor("meta")))}</td><td>${escapeHtml(fmtMoney(d.googleSpend, currencyFor("google")))}</td></tr>
   `).join("");
-}
-
-function emptyCanvas(canvas) {
-  const wrap = canvas.closest(".chart-wrap");
-  wrap.innerHTML = `<div class="empty-state">Sem dados suficientes ainda. Aguarde a próxima coleta do GitHub Actions.</div>`;
 }
 
 /* ---------- comparação Meta vs Google ---------- */
