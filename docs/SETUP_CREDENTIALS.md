@@ -46,13 +46,14 @@ removidas), diferente de um token de usuário normal, que expira em ~60 dias.
 
 7. **Pegar o ID da conta de anúncios**:
    - No Gerenciador de Anúncios, o ID aparece como `act_1234567890`. Você só precisa da parte numérica (`1234567890`) — o script já adiciona o prefixo `act_`.
+   - **Várias contas/BMs compartilhadas**: você não precisa criar um app por Business Manager. Um único app + um único System User na sua própria BM bastam — para acessar uma conta de anúncios de outra BM, peça para o dono compartilhar essa conta com a sua BM (Business Settings → Contas → Contas de anúncios → Adicionar → "Solicitar acesso", ou peça para eles te adicionarem como parceiro) e depois atribua essa conta ao mesmo System User. Com isso, um único `META_ACCESS_TOKEN` funciona para todas as contas. Para ler todas de uma vez, informe os IDs separados por vírgula em `META_AD_ACCOUNT_ID` (ex.: `111111,222222,333333`) — o script coleta cada uma e junta os resultados; se uma conta perder acesso, as outras continuam sendo coletadas normalmente.
 
 ### Secrets a cadastrar
 
 | Secret | Valor |
 |---|---|
 | `META_ACCESS_TOKEN` | Token do System User gerado no passo 5 |
-| `META_AD_ACCOUNT_ID` | ID numérico da conta, sem `act_` |
+| `META_AD_ACCOUNT_ID` | ID(s) numérico(s) da(s) conta(s), sem `act_` — uma só ou várias separadas por vírgula |
 
 ---
 

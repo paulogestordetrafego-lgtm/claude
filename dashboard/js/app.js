@@ -63,8 +63,39 @@ function currencyFor(platform) {
   return (platform === "meta" ? state.meta.currency : state.google.currency) || DEFAULT_CURRENCY;
 }
 
+/** Moeda de uma campanha específica: usa a moeda da própria conta (campo
+ * "currency" gravado pelo fetch_meta.py/fetch_google_ads.py) quando
+ * disponível — importante quando META_AD_ACCOUNT_ID lista várias contas em
+ * moedas diferentes, já que aí currencyFor(platform) sozinho não basta. */
+function rowCurrency(row) {
+  return row.currency || currencyFor(row.platform);
+}
+
 function currenciesDiffer() {
   return Boolean(state.meta.currency && state.google.currency && state.meta.currency !== state.google.currency);
+}
+
+/** true quando a própria plataforma já mistura moedas entre suas contas
+ * (ex.: META_AD_ACCOUNT_ID com uma conta em USD e outra em BRL) — nesse
+ * caso nem currencyFor(platform) tem uma resposta certa para somar tudo. */
+function currencyAmbiguous(platform) {
+  const s = platform === "meta" ? state.meta : state.google;
+  return s.campaigns.length > 0 && !s.currency;
+}
+
+/** Precisa quebrar por plataforma em vez de mostrar um total combinado —
+ * ou porque Meta e Google divergem, ou porque uma delas já mistura moedas
+ * entre suas próprias contas. */
+function needsCurrencyBreakdown() {
+  return currenciesDiffer() || currencyAmbiguous("meta") || currencyAmbiguous("google");
+}
+
+/** Valor agregado (soma de várias campanhas/contas) em uma moeda só faz
+ * sentido se todas as contas daquela plataforma comungam da mesma moeda —
+ * senão, mostrar um número seria inventar uma soma sem sentido. */
+function fmtMoneyMaybeMixed(value, platform) {
+  if (currencyAmbiguous(platform)) return "moeda mista";
+  return fmtMoney(value, currencyFor(platform));
 }
 
 /* ---------- carga de dados ---------- */
@@ -131,14 +162,18 @@ function renderKpis() {
 
   const cards = [];
 
-  // Gasto e CPA envolvem dinheiro, então só podem ser somados entre Meta e
-  // Google se as duas contas usarem a mesma moeda — senão viram dois cards
-  // separados em vez de um total combinado enganoso.
-  if (state.platformFilter === "all" && currenciesDiffer()) {
-    const metaSpend = sum(state.meta.campaigns, "spend");
-    const googleSpend = sum(state.google.campaigns, "spend");
-    cards.push({ label: `Gasto Meta (${state.meta.currency})`, value: fmtMoney(metaSpend, state.meta.currency) });
-    cards.push({ label: `Gasto Google (${state.google.currency})`, value: fmtMoney(googleSpend, state.google.currency) });
+  // Gasto e CPA envolvem dinheiro, então só podem ser somados numa única
+  // moeda se todas as contas envolvidas comungarem dela — entre Meta e
+  // Google, ou até dentro da própria plataforma quando META_AD_ACCOUNT_ID
+  // lista várias contas em moedas diferentes. Fora desse caso, vira um
+  // card por plataforma (ou "moeda mista" quando nem isso dá pra somar).
+  if (state.platformFilter === "all" && needsCurrencyBreakdown()) {
+    const metaLabel = currencyAmbiguous("meta") ? "Gasto Meta" : `Gasto Meta (${state.meta.currency})`;
+    const googleLabel = currencyAmbiguous("google") ? "Gasto Google" : `Gasto Google (${state.google.currency})`;
+    cards.push({ label: metaLabel, value: fmtMoneyMaybeMixed(sum(state.meta.campaigns, "spend"), "meta") });
+    cards.push({ label: googleLabel, value: fmtMoneyMaybeMixed(sum(state.google.campaigns, "spend"), "google") });
+  } else if (state.platformFilter !== "all" && currencyAmbiguous(state.platformFilter)) {
+    cards.push({ label: "Gasto total (hoje)", value: "moeda mista" });
   } else {
     const spend = sum(rows, "spend");
     const currency = state.platformFilter === "meta" ? currencyFor("meta")
@@ -151,13 +186,17 @@ function renderKpis() {
   cards.push({ label: "CTR médio", value: fmtPct(ctr) });
   cards.push({ label: "Conversões (leads/compras)", value: fmtInt(Math.round(conversions)) });
 
-  if (state.platformFilter === "all" && currenciesDiffer()) {
+  if (state.platformFilter === "all" && needsCurrencyBreakdown()) {
     const metaSpend = sum(state.meta.campaigns, "spend");
     const metaConv = sum(state.meta.campaigns, "conversions");
     const googleSpend = sum(state.google.campaigns, "spend");
     const googleConv = sum(state.google.campaigns, "conversions");
-    cards.push({ label: `CPA/CPL Meta (${state.meta.currency})`, value: fmtMoney(metaConv ? metaSpend / metaConv : null, state.meta.currency) });
-    cards.push({ label: `CPA/CPL Google (${state.google.currency})`, value: fmtMoney(googleConv ? googleSpend / googleConv : null, state.google.currency) });
+    const metaLabel = currencyAmbiguous("meta") ? "CPA/CPL Meta" : `CPA/CPL Meta (${state.meta.currency})`;
+    const googleLabel = currencyAmbiguous("google") ? "CPA/CPL Google" : `CPA/CPL Google (${state.google.currency})`;
+    cards.push({ label: metaLabel, value: fmtMoneyMaybeMixed(metaConv ? metaSpend / metaConv : null, "meta") });
+    cards.push({ label: googleLabel, value: fmtMoneyMaybeMixed(googleConv ? googleSpend / googleConv : null, "google") });
+  } else if (state.platformFilter !== "all" && currencyAmbiguous(state.platformFilter)) {
+    cards.push({ label: "CPA / CPL médio", value: "moeda mista" });
   } else {
     const spend = sum(rows, "spend");
     const currency = state.platformFilter === "meta" ? currencyFor("meta")
@@ -178,7 +217,16 @@ function renderKpis() {
 
   const warning = document.getElementById("currency-warning");
   if (warning) {
-    warning.hidden = !(state.platformFilter === "all" && currenciesDiffer());
+    const ambiguous = state.platformFilter === "all"
+      ? (currencyAmbiguous("meta") || currencyAmbiguous("google"))
+      : currencyAmbiguous(state.platformFilter);
+    const showWarning = (state.platformFilter === "all" && needsCurrencyBreakdown()) || ambiguous;
+    warning.hidden = !showWarning;
+    if (showWarning) {
+      warning.textContent = ambiguous
+        ? "⚠ Uma das plataformas tem contas em moedas diferentes entre si — esses totais em dinheiro não são somados."
+        : "⚠ Meta e Google usam moedas diferentes — os totais \"combinados\" abaixo são exibidos por plataforma, não somados.";
+    }
   }
 }
 
@@ -278,7 +326,7 @@ function drawSpendBarChart(canvas, rows, forcedPlatform) {
       }],
     },
     options: baseChartOptions({
-      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(forcedPlatform || rows[c.dataIndex].platform)) } } },
+      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, rowCurrency(rows[c.dataIndex])) } } },
     }),
   });
 }
@@ -337,7 +385,7 @@ function drawCpaBarChart(canvas, rows, forcedPlatform) {
       }],
     },
     options: baseChartOptions({
-      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, currencyFor(forcedPlatform || rows[c.dataIndex].platform)) } } },
+      plugins: { tooltip: { callbacks: { label: (c) => fmtMoney(c.parsed.y, rowCurrency(rows[c.dataIndex])) } } },
     }),
   });
 }
@@ -429,12 +477,12 @@ function renderTrendTable(history) {
 function renderCompare() {
   const metaRows = state.meta.campaigns;
   const googleRows = state.google.campaigns;
-  const mismatch = currenciesDiffer();
+  const mismatch = needsCurrencyBreakdown();
   const metrics = [
     {
       key: "spend",
-      label: mismatch ? `Gasto (${state.meta.currency} vs ${state.google.currency} — não comparável por barra)` : "Gasto",
-      fmt: (v, platform) => fmtMoney(v, currencyFor(platform)),
+      label: mismatch ? "Gasto (moedas diferentes — não comparável por barra)" : "Gasto",
+      fmt: (v, platform) => fmtMoneyMaybeMixed(v, platform),
       // com moedas diferentes, o tamanho da barra não representa a mesma unidade — desliga a barra pra não induzir a erro
       skipBar: mismatch,
     },
@@ -492,12 +540,12 @@ function renderTable() {
     <tr>
       <td><span class="badge badge-${r.platform}">${r.platform === "meta" ? "Meta" : "Google"}</span></td>
       <td>${escapeHtml(r.campaign_name || r.campaign_id || "—")}</td>
-      <td>${escapeHtml(fmtMoney(r.spend, currencyFor(r.platform)))}</td>
+      <td>${escapeHtml(fmtMoney(r.spend, rowCurrency(r)))}</td>
       <td>${escapeHtml(fmtInt(r.impressions))}</td>
       <td>${escapeHtml(fmtInt(r.clicks))}</td>
       <td>${escapeHtml(fmtPct(r.ctr))}</td>
       <td>${escapeHtml(fmtInt(Math.round(r.conversions || 0)))}</td>
-      <td>${escapeHtml(fmtMoney(r.cpa, currencyFor(r.platform)))}</td>
+      <td>${escapeHtml(fmtMoney(r.cpa, rowCurrency(r)))}</td>
     </tr>
   `).join("") || `<tr><td colspan="8" class="empty-state">Sem campanhas para este filtro.</td></tr>`;
 }
